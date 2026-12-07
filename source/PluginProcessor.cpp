@@ -1,161 +1,122 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-//==============================================================================
 PluginProcessor::PluginProcessor()
-     : AudioProcessor (BusesProperties()
-                     #if ! JucePlugin_IsMidiEffect
-                      #if ! JucePlugin_IsSynth
-                       .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                      #endif
-                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                     #endif
-                       )
+    : AudioProcessor (BusesProperties()
+        .withInput  ("Input",     juce::AudioChannelSet::stereo(), true)
+        .withOutput ("Output",    juce::AudioChannelSet::stereo(), true)
+        .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "Parameters", createParameters())
 {
 }
 
-PluginProcessor::~PluginProcessor()
+PluginProcessor::~PluginProcessor() {}
+
+juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameters()
 {
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+    
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("TIGHTNESS", "Tightness", 0.0f, 100.0f, 85.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("MAX_SHIFT", "Max Shift (ms)", 5.0f, 50.0f, 25.0f));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("IN_GAIN", "Input Gain", -24.0f, 12.0f, 0.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("SC_GAIN", "Sidechain Gain", -24.0f, 12.0f, 0.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("OUT_GAIN", "Output Gain", -24.0f, 12.0f, 0.0f));
+
+    return { params.begin(), params.end() };
 }
 
-//==============================================================================
-const juce::String PluginProcessor::getName() const
-{
-    return JucePlugin_Name;
-}
-
-bool PluginProcessor::acceptsMidi() const
-{
-   #if JucePlugin_WantsMidiInput
-    return true;
-   #else
-    return false;
-   #endif
-}
-
-bool PluginProcessor::producesMidi() const
-{
-   #if JucePlugin_ProducesMidiOutput
-    return true;
-   #else
-    return false;
-   #endif
-}
-
-bool PluginProcessor::isMidiEffect() const
-{
-   #if JucePlugin_IsMidiEffect
-    return true;
-   #else
-    return false;
-   #endif
-}
-
-double PluginProcessor::getTailLengthSeconds() const
-{
-    return 0.0;
-}
-
-int PluginProcessor::getNumPrograms()
-{
-    return 1;   // NB: some hosts don't cope very well if you tell them there are 0 programs,
-                // so this should be at least 1, even if you're not really implementing programs.
-}
-
-int PluginProcessor::getCurrentProgram()
-{
-    return 0;
-}
-
-void PluginProcessor::setCurrentProgram (int index)
-{
-    juce::ignoreUnused (index);
-}
-
-const juce::String PluginProcessor::getProgramName (int index)
-{
-    juce::ignoreUnused (index);
-    // Steinberg's VST3 validator fails plugins whose single default program has no name
-    return "Default";
-}
-
-void PluginProcessor::changeProgramName (int index, const juce::String& newName)
-{
-    juce::ignoreUnused (index, newName);
-}
-
-//==============================================================================
 void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    // Use this method as the place to do any pre-playback
-    // initialisation that you need..
-    juce::ignoreUnused (sampleRate, samplesPerBlock);
+    juce::ignoreUnused (samplesPerBlock);
+    currentSampleRate = sampleRate;
+    int bufferSize = static_cast<int>(sampleRate * 0.2);
+    delayBuffer.setSize (2, bufferSize);
+    delayBuffer.clear();
+    writePosition = 0;
+
+    setLatencySamples (static_cast<int>(sampleRate * 0.025));
 }
 
-void PluginProcessor::releaseResources()
-{
-    // When playback stops, you can use this as an opportunity to free up any
-    // spare memory, etc.
-}
+void PluginProcessor::releaseResources() {}
 
 bool PluginProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-  #if JucePlugin_IsMidiEffect
-    juce::ignoreUnused (layouts);
-    return true;
-  #else
-    // This is the place where you check if the layout is supported.
-    // In this template code we only support mono or stereo.
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()
      && layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
         return false;
 
-    // This checks if the input layout matches the output layout
-   #if ! JucePlugin_IsSynth
-    if (layouts.getMainOutputChannelSet() != layouts.getMainInputChannelSet())
-        return false;
-   #endif
-
     return true;
-  #endif
 }
 
-void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
-                                              juce::MidiBuffer& midiMessages)
+void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ignoreUnused (midiMessages);
-
     juce::ScopedNoDenormals noDenormals;
-    auto totalNumInputChannels  = getTotalNumInputChannels();
-    auto totalNumOutputChannels = getTotalNumOutputChannels();
 
-    // In case we have more outputs than inputs, this code clears any output
-    // channels that didn't contain input data, (because these aren't
-    // guaranteed to be empty - they may contain garbage).
-    // This is here to avoid people getting screaming feedback
-    // when they first compile a plugin, but obviously you don't need to keep
-    // this code if your algorithm always overwrites all the output channels.
-    for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-        buffer.clear (i, 0, buffer.getNumSamples());
+    auto mainInputOutput = getBusBuffer (buffer, true, 0);
+    auto sidechainInput  = getBusBuffer (buffer, true, 1);
 
-    // This is the place where you'd normally do the guts of your plugin's
-    // audio processing...
-    // Make sure to reset the state if your inner loop is processing
-    // the samples and the outer loop is handling the channels.
-    // Alternatively, you can process the samples with the channels
-    // interleaved by keeping the same state.
-    for (int channel = 0; channel < totalNumInputChannels; ++channel)
+    float tightness  = apvts.getRawParameterValue ("TIGHTNESS")->load() / 100.0f;
+    float maxShiftMs = apvts.getRawParameterValue ("MAX_SHIFT")->load();
+
+    float inGain  = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("IN_GAIN")->load());
+    float scGain  = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("SC_GAIN")->load());
+    float outGain = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("OUT_GAIN")->load());
+    
+    int maxShiftSamples   = static_cast<int>((maxShiftMs / 1000.0) * currentSampleRate);
+    int lookaheadSamples  = static_cast<int>(0.025 * currentSampleRate);
+    int delayBufferLength = delayBuffer.getNumSamples();
+
+    float attackCoeff  = std::exp (-1.0f / (0.005f * static_cast<float>(currentSampleRate)));
+    float releaseCoeff = std::exp (-1.0f / (0.050f * static_cast<float>(currentSampleRate)));
+
+    for (int sample = 0; sample < mainInputOutput.getNumSamples(); ++sample)
     {
-        auto* channelData = buffer.getWritePointer (channel);
-        juce::ignoreUnused (channelData);
-        // ..do something to the data...
-    }
-}
+        float dubSample   = mainInputOutput.getSample (0, sample) * inGain;
+        float guideSample = (sidechainInput.getNumChannels() > 0) ? (sidechainInput.getSample (0, sample) * scGain) : 0.0f;
 
-//==============================================================================
-bool PluginProcessor::hasEditor() const
-{
-    return true; // (change this to false if you choose to not supply an editor)
+        float absDub   = std::abs (dubSample);
+        float absGuide = std::abs (guideSample);
+
+        dubEnv = (absDub > dubEnv) ? attackCoeff * dubEnv + (1.0f - attackCoeff) * absDub
+                                   : releaseCoeff * dubEnv + (1.0f - releaseCoeff) * absDub;
+
+        guideEnv = (absGuide > guideEnv) ? attackCoeff * guideEnv + (1.0f - attackCoeff) * absGuide
+                                         : releaseCoeff * guideEnv + (1.0f - releaseCoeff) * absGuide;
+
+        float envDiff = (guideEnv - dubEnv) * tightness;
+        float targetOffset = juce::jlimit (-static_cast<float>(maxShiftSamples), 
+                                            static_cast<float>(maxShiftSamples), 
+                                            envDiff * static_cast<float>(maxShiftSamples) * 4.0f);
+
+        currentDelaySamples = currentDelaySamples * 0.995f + targetOffset * 0.005f;
+
+        for (int ch = 0; ch < mainInputOutput.getNumChannels(); ++ch)
+        {
+            float in = mainInputOutput.getSample (ch, sample) * inGain;
+            delayBuffer.setSample (ch, writePosition, in);
+
+            float readPos = static_cast<float>(writePosition - lookaheadSamples) - currentDelaySamples;
+            while (readPos < 0.0f) readPos += static_cast<float>(delayBufferLength);
+            while (readPos >= static_cast<float>(delayBufferLength)) readPos -= static_cast<float>(delayBufferLength);
+
+            int index1 = static_cast<int>(readPos);
+            int index2 = (index1 + 1) % delayBufferLength;
+            float frac = readPos - static_cast<float>(index1);
+
+            float outSample = delayBuffer.getSample (ch, index1) * (1.0f - frac) +
+                              delayBuffer.getSample (ch, index2) * frac;
+
+            mainInputOutput.setSample (ch, sample, outSample * outGain);
+        }
+
+        writePosition = (writePosition + 1) % delayBufferLength;
+    }
+
+    currentGuideLevel.store (guideEnv);
+    currentDubLevel.store (dubEnv);
+    currentShiftMs.store ((currentDelaySamples / static_cast<float>(currentSampleRate)) * 1000.0f);
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
@@ -163,24 +124,21 @@ juce::AudioProcessorEditor* PluginProcessor::createEditor()
     return new PluginEditor (*this);
 }
 
-//==============================================================================
 void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
-    // You should use this method to store your parameters in the memory block.
-    // You could do that either as raw data, or use the XML or ValueTree classes
-    // as intermediaries to make it easy to save and load complex data.
-    juce::ignoreUnused (destData);
+    auto state = apvts.copyState();
+    std::unique_ptr<juce::XmlElement> xml (state.createXml());
+    copyXmlToBinary (*xml, destData);
 }
 
 void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    // You should use this method to restore your parameters from this memory block,
-    // whose contents will have been created by the getStateInformation() call.
-    juce::ignoreUnused (data, sizeInBytes);
+    std::unique_ptr<juce::XmlElement> xmlState (getXmlFromBinary (data, sizeInBytes));
+    if (xmlState.get() != nullptr)
+        if (xmlState->hasTagName (apvts.state.getType()))
+            apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
 }
 
-//==============================================================================
-// This creates new instances of the plugin..
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new PluginProcessor();
