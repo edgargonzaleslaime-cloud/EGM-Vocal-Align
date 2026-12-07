@@ -1,149 +1,163 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-VocalAlignerAudioProcessorEditor::VocalAlignerAudioProcessorEditor (VocalAlignerAudioProcessor& p)
+EDGE_ClipperAudioProcessorEditor::EDGE_ClipperAudioProcessorEditor (EDGE_ClipperAudioProcessor& p)
     : AudioProcessorEditor (&p), audioProcessor (p)
 {
-    setSize (840, 440);
-    setLookAndFeel (&neonLookAndFeel);
-
-    guideHistory.resize (130, 0.0f);
-    dubHistory.resize (130, 0.0f);
-
-    auto setupFader = [this](juce::Slider& slider, juce::Label& label, const juce::String& text)
+    auto setupKnob = [this](juce::Slider& s, juce::Label& l, const juce::String& name)
     {
-        slider.setSliderStyle (juce::Slider::LinearVertical);
-        slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 48, 18);
-        slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
-        slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff4a148c));
-        addAndMakeVisible (slider);
+        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 18);
+        s.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setLookAndFeel (&knobLookAndFeel);
+        addAndMakeVisible (s);
 
-        label.setText (text, juce::dontSendNotification);
-        label.setFont (juce::Font (10.5f, juce::Font::bold));
-        label.setJustificationType (juce::Justification::centred);
-        label.setColour (juce::Label::textColourId, juce::Colour (0xffb388ff));
-        addAndMakeVisible (label);
+        l.setText (name, juce::dontSendNotification);
+        l.setJustificationType (juce::Justification::centred);
+        l.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        addAndMakeVisible (l);
     };
 
-    setupFader (inGainSlider,  inGainLabel,  "INPUT\nGAIN");
-    setupFader (scGainSlider,  scGainLabel,  "SIDECHAIN\nLEVEL");
-    setupFader (outGainSlider, outGainLabel, "OUTPUT\nGAIN");
+    setupKnob (driveSlider,   driveLabel,   "DRIVE");
+    setupKnob (ceilingSlider, ceilingLabel, "CEILING");
+    setupKnob (curveSlider,   curveLabel,   "CURVE");
+    setupKnob (mixSlider,     mixLabel,     "MIX");
+    setupKnob (outputSlider,  outputLabel,  "OUTPUT");
 
-    auto setupKnob = [this](juce::Slider& slider, juce::Label& label, const juce::String& name, const juce::String& text)
-    {
-        slider.setName (name);
-        slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        addAndMakeVisible (slider);
+    modeBox.addItemList ({ "Soft", "Hard" }, 1);
+    addAndMakeVisible (modeBox);
 
-        label.setText (text, juce::dontSendNotification);
-        label.setFont (juce::Font (12.0f, juce::Font::bold));
-        label.setJustificationType (juce::Justification::centred);
-        label.setColour (juce::Label::textColourId, juce::Colour (0xffb388ff));
-        addAndMakeVisible (label);
-    };
+    skinBox.addItemList ({ "Skin: Cyan", "Skin: Magenta", "Skin: Green", "Skin: Amber", "Skin: Purple" }, 1);
+    addAndMakeVisible (skinBox);
 
-    setupKnob (tightnessSlider, tightnessLabel, "TIGHTNESS", "TIGHTNESS");
-    setupKnob (maxShiftSlider,  maxShiftLabel,  "MAX_SHIFT", "MAX SHIFT");
+    addAndMakeVisible (bypassButton);
 
-    inGainAttachment    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (audioProcessor.apvts, "IN_GAIN", inGainSlider);
-    scGainAttachment    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (audioProcessor.apvts, "SC_GAIN", scGainSlider);
-    outGainAttachment   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (audioProcessor.apvts, "OUT_GAIN", outGainSlider);
-    tightnessAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (audioProcessor.apvts, "TIGHTNESS", tightnessSlider);
-    maxShiftAttachment  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (audioProcessor.apvts, "MAX_SHIFT", maxShiftSlider);
+    driveAtt   = std::make_unique<SliderAttachment> (audioProcessor.apvts, "DRIVE",   driveSlider);
+    ceilingAtt = std::make_unique<SliderAttachment> (audioProcessor.apvts, "CEILING", ceilingSlider);
+    curveAtt   = std::make_unique<SliderAttachment> (audioProcessor.apvts, "CURVE",   curveSlider);
+    mixAtt     = std::make_unique<SliderAttachment> (audioProcessor.apvts, "MIX",     mixSlider);
+    outputAtt  = std::make_unique<SliderAttachment> (audioProcessor.apvts, "OUTPUT",  outputSlider);
+    modeAtt    = std::make_unique<ComboAttachment>  (audioProcessor.apvts, "MODE",    modeBox);
+    skinAtt    = std::make_unique<ComboAttachment>  (audioProcessor.apvts, "SKIN",    skinBox);
+    bypassAtt  = std::make_unique<ButtonAttachment> (audioProcessor.apvts, "BYPASS",  bypassButton);
 
+    setSize (680, 380);
     startTimerHz (30);
 }
 
-VocalAlignerAudioProcessorEditor::~VocalAlignerAudioProcessorEditor()
+EDGE_ClipperAudioProcessorEditor::~EDGE_ClipperAudioProcessorEditor()
 {
-    setLookAndFeel (nullptr);
+    driveSlider.setLookAndFeel (nullptr);
+    ceilingSlider.setLookAndFeel (nullptr);
+    curveSlider.setLookAndFeel (nullptr);
+    mixSlider.setLookAndFeel (nullptr);
+    outputSlider.setLookAndFeel (nullptr);
 }
 
-void VocalAlignerAudioProcessorEditor::timerCallback()
+juce::Colour EDGE_ClipperAudioProcessorEditor::getSkinColour (int skinIndex)
 {
-    std::rotate (guideHistory.begin(), guideHistory.begin() + 1, guideHistory.end());
-    std::rotate (dubHistory.begin(), dubHistory.begin() + 1, dubHistory.end());
+    switch (skinIndex)
+    {
+        case 0:  return juce::Colour (0xff00e5ff); // Cyan
+        case 1:  return juce::Colour (0xffff2a85); // Magenta
+        case 2:  return juce::Colour (0xff39ff14); // Green
+        case 3:  return juce::Colour (0xffffaa00); // Amber
+        case 4:  return juce::Colour (0xff9d4edd); // Purple
+        default: return juce::Colour (0xff00e5ff);
+    }
+}
 
-    guideHistory.back() = audioProcessor.currentGuideLevel.load();
-    dubHistory.back()   = audioProcessor.currentDubLevel.load();
-
+void EDGE_ClipperAudioProcessorEditor::timerCallback()
+{
+    int skinIdx = (int) audioProcessor.apvts.getRawParameterValue ("SKIN")->load();
+    knobLookAndFeel.accentColour = getSkinColour (skinIdx);
     repaint();
 }
 
-void VocalAlignerAudioProcessorEditor::paint (juce::Graphics& g)
+void EDGE_ClipperAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff0b0812));
+    int skinIdx = (int) audioProcessor.apvts.getRawParameterValue ("SKIN")->load();
+    juce::Colour accent = getSkinColour (skinIdx);
 
-    auto bounds = getLocalBounds().toFloat().reduced (8.0f);
-    g.setColour (juce::Colour (0xff130d21));
+    // Fondo metálico oscuro
+    g.fillAll (juce::Colour (0xff141619));
+
+    // Marco exterior con brillo sutil de la skin activa
+    auto bounds = getLocalBounds().toFloat().reduced (6.0f);
+    g.setColour (juce::Colour (0xff1e2126));
     g.fillRoundedRectangle (bounds, 12.0f);
-    g.setColour (juce::Colour (0xffaa00ff));
-    g.drawRoundedRectangle (bounds, 12.0f, 2.0f);
+    g.setColour (accent.withAlpha (0.5f));
+    g.drawRoundedRectangle (bounds, 12.0f, 1.5f);
 
-    g.setColour (juce::Colour (0xffe040fb));
-    g.setFont (juce::Font (21.0f, juce::Font::bold));
-    g.drawText ("EGM AUDIO TOOLS", 28, 18, 300, 30, juce::Justification::left);
+    // Título y subtítulo
+    g.setColour (accent);
+    g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
+    g.drawText ("EDGE CLIPPER", 24, 16, 300, 28, juce::Justification::left);
 
-    g.setColour (juce::Colours::white);
-    g.setFont (juce::Font (18.0f, juce::Font::plain));
-    g.drawText ("VOCAL ALIGN   |   VST3", getWidth() - 320, 18, 290, 30, juce::Justification::right);
+    g.setColour (juce::Colours::lightgrey.withAlpha (0.7f));
+    g.setFont (juce::FontOptions (11.0f));
+    g.drawText ("PRECISION AUDIO CLIPPING", 24, 42, 300, 16, juce::Justification::left);
 
-    juce::Rectangle<float> waveBox (210.0f, 65.0f, 450.0f, 285.0f);
-    g.setColour (juce::Colour (0xff08050d));
+    // Pantalla de forma de onda (Visualizer)
+    juce::Rectangle<float> waveBox (160.0f, 225.0f, 320.0f, 125.0f);
+    g.setColour (juce::Colour (0xff0b0c0e));
     g.fillRoundedRectangle (waveBox, 8.0f);
-    g.setColour (juce::Colour (0xff4a148c));
-    g.drawRoundedRectangle (waveBox, 8.0f, 1.5f);
+    g.setColour (accent.withAlpha (0.4f));
+    g.drawRoundedRectangle (waveBox, 8.0f, 1.0f);
 
-    float midY = waveBox.getCentreY();
-    g.setColour (juce::Colour (0xff311b92));
-    g.drawLine (waveBox.getX(), midY, waveBox.getRight(), midY, 1.0f);
-
-    g.setColour (juce::Colour (0xffb388ff));
-    g.setFont (11.0f);
-    g.drawText ("GUIDE VOCAL (SIDECHAIN)", waveBox.getX() + 10, waveBox.getY() + 8, 200, 15, juce::Justification::left);
-    g.drawText ("DUB VOCAL (SECONDARY)", waveBox.getX() + 10, midY + 8, 200, 15, juce::Justification::left);
-
-    float stepX = waveBox.getWidth() / (float) guideHistory.size();
-    for (size_t i = 0; i < guideHistory.size(); ++i)
+    // Dibujar onda en tiempo real
+    juce::Path wavePath;
+    auto& buf = audioProcessor.waveformBuffer;
+    int readPos = audioProcessor.writeIndex.load();
+    for (int i = 0; i < (int) buf.size(); ++i)
     {
-        float x = waveBox.getX() + i * stepX;
-
-        float gHeight = juce::jlimit (2.0f, 110.0f, guideHistory[i] * 380.0f);
-        g.setColour (juce::Colour (0xffb388ff));
-        g.drawLine (x, waveBox.getY() + 72.0f - gHeight * 0.5f,
-                    x, waveBox.getY() + 72.0f + gHeight * 0.5f, 2.5f);
-
-        float dHeight = juce::jlimit (2.0f, 110.0f, dubHistory[i] * 380.0f);
-        g.setColour (juce::Colour (0xffff4081));
-        g.drawLine (x, midY + 72.0f - dHeight * 0.5f,
-                    x, midY + 72.0f + dHeight * 0.5f, 2.5f);
+        float sample = buf[(readPos + i) % (int) buf.size()];
+        float x = waveBox.getX() + (i / (float) buf.size()) * waveBox.getWidth();
+        float y = waveBox.getCentreY() - juce::jlimit (-1.0f, 1.0f, sample) * (waveBox.getHeight() * 0.45f);
+        if (i == 0) wavePath.startNewSubPath (x, y);
+        else        wavePath.lineTo (x, y);
     }
+    g.setColour (accent);
+    g.strokePath (wavePath, juce::PathStrokeType (2.0f));
 
-    float shiftMs = audioProcessor.currentShiftMs.load();
-    juce::String statusText = "GUIDE ACTIVE   •   SIDECHAIN OK   •   REALTIME SHIFT: " + juce::String (shiftMs, 1) + " ms";
-    g.setColour (juce::Colour (0xffea80fc));
-    g.setFont (juce::Font (13.0f, juce::Font::bold));
-    g.drawText (statusText, 210, 368, 450, 30, juce::Justification::centred);
+    // Medidor de salida vertical (derecha)
+    juce::Rectangle<float> meterBox (620.0f, 80.0f, 24.0f, 270.0f);
+    g.setColour (juce::Colour (0xff0b0c0e));
+    g.fillRoundedRectangle (meterBox, 4.0f);
+
+    float levelDb = audioProcessor.currentOutputLevel.load();
+    float normLevel = juce::jmap (juce::jlimit (-60.0f, 0.0f, levelDb), -60.0f, 0.0f, 0.0f, 1.0f);
+    auto filledMeter = meterBox.removeFromBottom (meterBox.getHeight() * normLevel);
+    g.setColour (accent);
+    g.fillRoundedRectangle (filledMeter, 4.0f);
 }
 
-void VocalAlignerAudioProcessorEditor::resized()
+void EDGE_ClipperAudioProcessorEditor::resized()
 {
-    int faderY = 105;
-    int faderH = 260;
-    inGainLabel.setBounds   (25, 68, 52, 30);
-    inGainSlider.setBounds  (25, faderY, 52, faderH);
+    // Selector de Skin arriba a la derecha
+    skinBox.setBounds (490, 20, 150, 28);
 
-    scGainLabel.setBounds   (82, 68, 58, 30);
-    scGainSlider.setBounds  (85, faderY, 52, faderH);
+    // Fila superior de 4 perillas principales
+    int knobSize = 105;
+    int startX = 35;
+    int spacing = 135;
+    int knobY = 85;
 
-    outGainLabel.setBounds  (145, 68, 52, 30);
-    outGainSlider.setBounds (145, faderY, 52, faderH);
+    driveSlider.setBounds   (startX,               knobY, knobSize, knobSize);
+    ceilingSlider.setBounds (startX + spacing,     knobY, knobSize, knobSize);
+    curveSlider.setBounds   (startX + spacing * 2, knobY, knobSize, knobSize);
+    mixSlider.setBounds     (startX + spacing * 3, knobY, knobSize, knobSize);
 
-    int knobX = 685;
-    tightnessSlider.setBounds (knobX, 85, 125, 115);
-    tightnessLabel.setBounds  (knobX, 200, 125, 20);
+    driveLabel.setBounds    (startX,               knobY - 20, knobSize, 18);
+    ceilingLabel.setBounds  (startX + spacing,     knobY - 20, knobSize, 18);
+    curveLabel.setBounds    (startX + spacing * 2, knobY - 20, knobSize, 18);
+    mixLabel.setBounds      (startX + spacing * 3, knobY - 20, knobSize, 18);
 
-    maxShiftSlider.setBounds  (knobX, 240, 125, 115);
-    maxShiftLabel.setBounds   (knobX, 355, 125, 20);
+    // Sección inferior izquierda: Mode y Bypass
+    modeBox.setBounds      (35, 235, 105, 30);
+    bypassButton.setBounds (35, 290, 105, 30);
+
+    // Sección inferior derecha: Perilla Output
+    outputLabel.setBounds  (500, 210, 95, 18);
+    outputSlider.setBounds (500, 230, 95, 95);
 }

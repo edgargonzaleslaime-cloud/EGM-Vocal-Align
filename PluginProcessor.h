@@ -1,21 +1,21 @@
-#pragma once
+pragma once
 #include <JuceHeader.h>
+#include <vector>
 
-class VocalAlignerAudioProcessor : public juce::AudioProcessor
+class EDGE_ClipperAudioProcessor : public juce::AudioProcessor
 {
 public:
-    VocalAlignerAudioProcessor();
-    ~VocalAlignerAudioProcessor() override;
+    EDGE_ClipperAudioProcessor();
+    ~EDGE_ClipperAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
-    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return JucePlugin_Name; }
+    const juce::String getName() const override { return "EDGE Clipper"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -23,29 +23,21 @@ public:
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
-    void setCurrentProgram (int index) override {}
-    const juce::String getProgramName (int index) override { return {}; }
-    void changeProgramName (int index, const juce::String& newName) override {}
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState apvts;
-
-    std::atomic<float> currentGuideLevel { 0.0f };
-    std::atomic<float> currentDubLevel { 0.0f };
-    std::atomic<float> currentShiftMs { 0.0f };
+    std::atomic<float> currentOutputLevel { -60.0f };
+    
+    // Buffer circular para dibujar la onda en tiempo real
+    std::vector<float> waveformBuffer;
+    std::atomic<int> writeIndex { 0 };
 
 private:
-    juce::AudioProcessorValueTreeState::ParameterLayout createParameters();
-
-    juce::AudioBuffer<float> delayBuffer;
-    int writePosition = 0;
-    double currentSampleRate = 44100.0;
-
-    float guideEnv = 0.0f;
-    float dubEnv = 0.0f;
-    float currentDelaySamples = 0.0f;
-
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VocalAlignerAudioProcessor)
+    juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+     (EDGE_ClipperAudioProcessor)
 };

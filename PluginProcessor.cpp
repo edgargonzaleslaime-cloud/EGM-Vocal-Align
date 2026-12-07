@@ -1,143 +1,111 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <cmath>
 
-VocalAlignerAudioProcessor::VocalAlignerAudioProcessor()
+EDGE_ClipperAudioProcessor::EDGE_ClipperAudioProcessor()
     : AudioProcessor (BusesProperties()
-        .withInput  ("Input",     juce::AudioChannelSet::stereo(), true)
-        .withOutput ("Output",    juce::AudioChannelSet::stereo(), true)
-        .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "Parameters", createParameters())
+                      .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                      .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "Parameters", createParameterLayout()),
+      waveformBuffer (512, 0.0f)
 {
 }
 
-VocalAlignerAudioProcessor::~VocalAlignerAudioProcessor() {}
+EDGE_ClipperAudioProcessor::~EDGE_ClipperAudioProcessor() {}
 
-juce::AudioProcessorValueTreeState::ParameterLayout VocalAlignerAudioProcessor::createParameters()
+juce::AudioProcessorValueTreeState::ParameterLayout EDGE_ClipperAudioProcessor::createParameterLayout()
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
-    
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("TIGHTNESS", "Tightness", 0.0f, 100.0f, 85.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("MAX_SHIFT", "Max Shift (ms)", 5.0f, 50.0f, 25.0f));
 
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("IN_GAIN", "Input Gain", -24.0f, 12.0f, 0.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("SC_GAIN", "Sidechain Gain", -24.0f, 12.0f, 0.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> ("OUT_GAIN", "Output Gain", -24.0f, 12.0f, 0.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("DRIVE",   "Drive",   0.0f,  24.0f,  0.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("CEILING", "Ceiling", -12.0f, 0.0f,  -0.3f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("CURVE",   "Curve",   0.0f,  100.0f, 50.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("MIX",     "Mix",     0.0f,  100.0f, 100.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> ("OUTPUT",  "Output",  -12.0f, 12.0f, 0.0f));
+    params.push_back (std::make_unique<juce::AudioParameterChoice>("MODE",    "Mode",    juce::StringArray { "Soft", "Hard" }, 0));
+    params.push_back (std::make_unique<juce::AudioParameterBool>  ("BYPASS",  "Bypass",  false));
+    params.push_back (std::make_unique<juce::AudioParameterChoice>("SKIN",    "Skin",    juce::StringArray { "Cyan", "Magenta", "Green", "Amber", "Purple" }, 0));
 
     return { params.begin(), params.end() };
 }
 
-void VocalAlignerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
-{
-    currentSampleRate = sampleRate;
-    int bufferSize = static_cast<int>(sampleRate * 0.2);
-    delayBuffer.setSize (2, bufferSize);
-    delayBuffer.clear();
-    writePosition = 0;
+void EDGE_ClipperAudioProcessor::prepareToPlay (double, int) {}
+void EDGE_ClipperAudioProcessor::releaseResources() {}
 
-    setLatencySamples (static_cast<int>(sampleRate * 0.025));
-}
-
-void VocalAlignerAudioProcessor::releaseResources() {}
-
-bool VocalAlignerAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
-{
-    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono()
-     && layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
-        return false;
-
-    return true;
-}
-
-void VocalAlignerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void EDGE_ClipperAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
 
-    auto mainInputOutput = getBusBuffer (buffer, true, 0);
-    auto sidechainInput  = getBusBuffer (buffer, true, 1);
+    bool isBypassed = apvts.getRawParameterValue ("BYPASS")->load() > 0.5f;
+    if (isBypassed) return;
 
-    float tightness  = apvts.getRawParameterValue ("TIGHTNESS")->load() / 100.0f;
-    float maxShiftMs = apvts.getRawParameterValue ("MAX_SHIFT")->load();
+    float driveDb   = apvts.getRawParameterValue ("DRIVE")->load();
+    float ceilingDb = apvts.getRawParameterValue ("CEILING")->load();
+    float curve     = apvts.getRawParameterValue ("CURVE")->load() * 0.01f;
+    float mix       = apvts.getRawParameterValue ("MIX")->load() * 0.01f;
+    float outputDb  = apvts.getRawParameterValue ("OUTPUT")->load();
+    int mode        = (int) apvts.getRawParameterValue ("MODE")->load();
 
-    float inGain  = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("IN_GAIN")->load());
-    float scGain  = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("SC_GAIN")->load());
-    float outGain = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("OUT_GAIN")->load());
-    
-    int maxShiftSamples   = static_cast<int>((maxShiftMs / 1000.0) * currentSampleRate);
-    int lookaheadSamples  = static_cast<int>(0.025 * currentSampleRate);
-    int delayBufferLength = delayBuffer.getNumSamples();
+    float driveLin   = juce::Decibels::decibelsToGain (driveDb);
+    float ceilingLin = juce::Decibels::decibelsToGain (ceilingDb);
+    float outputLin  = juce::Decibels::decibelsToGain (outputDb);
 
-    float attackCoeff  = std::exp (-1.0f / (0.005f * currentSampleRate));
-    float releaseCoeff = std::exp (-1.0f / (0.050f * currentSampleRate));
+    float maxSample = 0.0f;
 
-    for (int sample = 0; sample < mainInputOutput.getNumSamples(); ++sample)
+    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
     {
-        float dubSample   = mainInputOutput.getSample (0, sample) * inGain;
-        float guideSample = (sidechainInput.getNumChannels() > 0) ? (sidechainInput.getSample (0, sample) * scGain) : 0.0f;
+        auto* channelData = buffer.getWritePointer (channel);
 
-        float absDub   = std::abs (dubSample);
-        float absGuide = std::abs (guideSample);
-
-        dubEnv = (absDub > dubEnv) ? attackCoeff * dubEnv + (1.0f - attackCoeff) * absDub
-                                   : releaseCoeff * dubEnv + (1.0f - releaseCoeff) * absDub;
-
-        guideEnv = (absGuide > guideEnv) ? attackCoeff * guideEnv + (1.0f - attackCoeff) * absGuide
-                                         : releaseCoeff * guideEnv + (1.0f - releaseCoeff) * absGuide;
-
-        float envDiff = (guideEnv - dubEnv) * tightness;
-        float targetOffset = juce::jlimit (-static_cast<float>(maxShiftSamples), 
-                                            static_cast<float>(maxShiftSamples), 
-                                            envDiff * maxShiftSamples * 4.0f);
-
-        currentDelaySamples = currentDelaySamples * 0.995f + targetOffset * 0.005f;
-
-        for (int ch = 0; ch < mainInputOutput.getNumChannels(); ++ch)
+        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
         {
-            float in = mainInputOutput.getSample (ch, sample) * inGain;
-            delayBuffer.setSample (ch, writePosition, in);
+            float dry = channelData[sample];
+            float driven = (dry * driveLin) / ceilingLin;
 
-            float readPos = static_cast<float>(writePosition - lookaheadSamples) - currentDelaySamples;
-            while (readPos < 0.0f) readPos += delayBufferLength;
-            while (readPos >= delayBufferLength) readPos -= delayBufferLength;
+            float softClip = std::tanh (driven);
+            float hardClip = juce::jlimit (-1.0f, 1.0f, driven);
+            float clipped  = (mode == 1) ? hardClip : (softClip * (1.0f - curve) + hardClip * curve);
 
-            int index1 = static_cast<int>(readPos);
-            int index2 = (index1 + 1) % delayBufferLength;
-            float frac = readPos - index1;
+            float wet = clipped * ceilingLin * outputLin;
+            float out = dry * (1.0f - mix) + wet * mix;
 
-            float outSample = delayBuffer.getSample (ch, index1) * (1.0f - frac) +
-                              delayBuffer.getSample (ch, index2) * frac;
+            channelData[sample] = out;
 
-            mainInputOutput.setSample (ch, sample, outSample * outGain);
+            if (channel == 0)
+            {
+                maxSample = std::max (maxSample, std::abs (out));
+                if (sample % 4 == 0)
+                {
+                    int idx = writeIndex.load();
+                    waveformBuffer[idx] = out;
+                    writeIndex.store ((idx + 1) % (int) waveformBuffer.size());
+                }
+            }
         }
-
-        writePosition = (writePosition + 1) % delayBufferLength;
     }
 
-    currentGuideLevel.store (guideEnv);
-    currentDubLevel.store (dubEnv);
-    currentShiftMs.store ((currentDelaySamples / currentSampleRate) * 1000.0f);
+    currentOutputLevel.store (juce::Decibels::gainToDecibels (maxSample, -60.0f));
 }
 
-juce::AudioProcessorEditor* VocalAlignerAudioProcessor::createEditor()
+juce::AudioProcessorEditor* EDGE_ClipperAudioProcessor::createEditor()
 {
-    return new VocalAlignerAudioProcessorEditor (*this);
+    return new EDGE_ClipperAudioProcessorEditor (*this);
 }
 
-void VocalAlignerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+void EDGE_ClipperAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destData);
 }
 
-void VocalAlignerAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+void EDGE_ClipperAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     std::unique_ptr<juce::XmlElement> xmlState (getXmlFromBinary (data, sizeInBytes));
-    if (xmlState.get() != nullptr)
-        if (xmlState->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
+    if (xmlState != nullptr && xmlState->hasTagName (apvts.state.getType()))
+        apvts.replaceState (juce::ValueTree::fromXml (*xmlState));
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new VocalAlignerAudioProcessor();
+    return new EDGE_ClipperAudioProcessor();
 }
